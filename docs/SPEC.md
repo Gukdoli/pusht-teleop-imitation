@@ -151,6 +151,11 @@ bookkeeping 키(`episode_index, frame_index, timestamp, index, task_index`)를 �
 - **keep한 모든 에피소드는 `keep_reason` 태그를 저장한다 (`success` | `near_success`).**
   비율만 적지 말고 에피소드 단위 라벨로 남긴다 — 나중에 "성공만 vs 거의성공 포함" 학습 실험을
   **데이터 재수집 없이 필터링만으로** 돌릴 수 있게 하기 위함.
+- **라벨 자동 강등 규칙 (M2, 2026-06-16).** 라벨은 사람 키 입력이 아니라 **env 진실(`env_success`,
+  coverage>0.95)** 을 따른다. 조작자가 `S`(success)를 눌러도 그 에피소드가 env로 성공 확정되지
+  않았으면(<95%) **`near_success`로 자동 강등**해 기록한다. 이렇게 해야 `keep_reason`이 `env_success`와
+  절대 어긋나지 않아 M4 필터가 신뢰 가능. 각 항목 `note`에 `env_success`/`max_coverage`를 같이 남겨
+  감사 추적. (수집 스크립트 + 사후 정정 모두 이 규칙으로 통일.)
 - **저장 위치 — 사이드카 JSON으로 확정 (M2, 2026-06-16).** LeRobot 0.5.1 소스 확인 결과 에피소드 메타
   parquet 스키마는 **고정**(`episode_index, tasks, length, chunk/file idx, dataset_from/to_index,
   video ts, stats`)이고 임의 per-episode 커스텀 필드를 넣는 공개 API가 없다. 또 프레임 컬럼으로 넣으면
