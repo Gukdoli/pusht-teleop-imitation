@@ -45,6 +45,7 @@ import numpy as np
 import pygame
 
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
+from lerobot.utils.constants import HF_LEROBOT_HOME
 
 # ── Fixed task/env facts (SPEC §2, §3.2) ──────────────────────────────────────
 TASK = "Push the T block to the target"
@@ -166,14 +167,15 @@ def main() -> None:
                     help="resume into an existing dataset instead of creating")
     args = ap.parse_args()
 
+    # resume() refuses root=None (would write into the Hub snapshot cache), so
+    # resolve the default root explicitly for both paths.
+    root = Path(args.root) if args.root else HF_LEROBOT_HOME / args.repo_id
     if args.resume:
-        dataset = LeRobotDataset.resume(args.repo_id, root=args.root)
+        dataset = LeRobotDataset.resume(args.repo_id, root=root)
     else:
         # create() requires a non-existent root. A prior run can leave an empty
         # 0-episode dataset (create writes meta/info.json before any recording).
         # Self-heal that case; refuse only if real episodes exist.
-        default_root = Path.home() / ".cache/huggingface/lerobot" / args.repo_id
-        root = Path(args.root) if args.root else default_root
         if root.exists():
             info = root / "meta" / "info.json"
             n_ep = json.loads(info.read_text()).get("total_episodes", -1) if info.exists() else -1
@@ -186,7 +188,7 @@ def main() -> None:
                     f"Use --resume to append, or pass a new --repo-id."
                 )
         dataset = LeRobotDataset.create(
-            repo_id=args.repo_id, fps=FPS, features=FEATURES, root=args.root,
+            repo_id=args.repo_id, fps=FPS, features=FEATURES, root=root,
             robot_type="pusht_teleop", use_videos=True,
         )
 
