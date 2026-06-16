@@ -111,7 +111,8 @@ MUJOCO_GL=egl lerobot-eval \
 - **제어율 10Hz, 에피소드 300스텝(~30초).** 루프를 10Hz로 묶어야 사람이 맞출 시간이 생기고
   실제 수집 제어율과 일치. (캡 없으면 ~100FPS로 돌아 에피소드가 ~3초에 끝나 조작 불가.)
 - **액션 `Box(0, 512, (2,), float32)`** = 밀대(agent)의 목표 위치(PD 제어로 추종, 순간이동 아님).
-  **관측 `pixels_agent_pos`** = `{pixels: 384×384 RGB, agent_pos: (2,)}`. fps=10, episode_length=300.
+  **관측 `pixels_agent_pos`** = `{pixels: 96×96 RGB uint8, agent_pos: (2,)}`. fps=10, episode_length=300.
+  (정정: 초안의 "384×384"는 오기. 실제 `observation_width/height=96`, 시각화 창만 680×680 — M2에서 확인.)
 - **성공 = 커버리지 기반(T블록이 목표 영역 ~95% 덮음), 기준 타이트.** 눈으로 "맞췄다" 싶어도 환경
   기준은 더 빡빡함. → **수집 시 타이트하게 정렬한 시연을 모으고, M4 평가 성공률도 이 기준 위에서 해석.**
 - **설치 완료** (`pip install 'lerobot[pusht]'`): `gym-pusht 0.1.6` + `pymunk 6.11.1` (+ pygame 2.6.1).

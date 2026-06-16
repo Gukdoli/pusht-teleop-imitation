@@ -47,7 +47,7 @@ ffmpeg 7.1.1 고정 / `LD_LIBRARY_PATH=$CONDA_PREFIX/lib`. conda env `lerobot` (
 | gym id | `gym_pusht/PushT-v0` (factory가 `gym_pusht` 동적 import 후 `gym.make`) | M0 텔레옵 검증 |
 | 패키지 | `gym-pusht 0.1.6` + `pymunk 6.11.1` + `pygame 2.6.1` (`pip install 'lerobot[pusht]'`) | M0 텔레옵 검증 |
 | **액션 공간** | `Box(0, 512, (2,), float32)` = 밀대(agent) **목표 위치**. PD 제어로 추종(순간이동 아님) | M0 텔레옵 검증 |
-| **관측 모드** | `pixels_agent_pos` = `{pixels: 384×384 RGB, agent_pos: (2,)}` | M0 텔레옵 검증 |
+| **관측 모드** | `pixels_agent_pos` = `{pixels: 96×96 RGB uint8, agent_pos: (2,)}` | M2 메타확인(env+공개 pusht) |
 | 제어율 | **10 Hz** (fps=10) | M0 텔레옵 검증 |
 | 에피소드 길이 | **300 스텝 (~30초)** | M0 텔레옵 검증 |
 | **성공 기준** | **커버리지 기반** — T블록이 목표 영역 ~95% 덮음. 기준 타이트 | M0 텔레옵 검증 |
@@ -57,7 +57,9 @@ ffmpeg 7.1.1 고정 / `LD_LIBRARY_PATH=$CONDA_PREFIX/lib`. conda env `lerobot` (
 
 - 관측은 `pixels_agent_pos`로 고정 — 픽셀(비전) + agent 위치를 같이 줌. ACT가 이미지 입력을 받고,
   공개 `lerobot/pusht` 데이터셋과 호환되어 소스 C(베이스라인)와 같은 축에서 비교 가능.
-- 좌표계는 **0~512 화면 좌표**(액션/agent_pos), 이미지는 384×384 렌더. 둘은 다른 해상도임에 유의.
+- 좌표계는 **0~512 화면 좌표**(액션/agent_pos). 관측 이미지는 **96×96 렌더**(공개 `lerobot/pusht`와
+  동일 — 소스 C 호환). 사람이 보는 시각화 창(human render)은 680×680로 별개 해상도임에 유의.
+  → M0 노트의 "384×384"는 오기. 실제 `observation_width/height=96`(M2에서 env·공개 메타로 확인).
 - 성공 기준이 타이트하므로, 수집 시연도 **타이트하게 정렬한 것**만 모으고 M4 성공률도 이 기준 위에서 해석.
 
 ---
@@ -92,6 +94,7 @@ while 수집 계속:
         dataset.save_episode()
     else:
         버퍼 폐기 (재시도)
+dataset.finalize()   # 수집 끝 — 필수. 안 부르면 parquet footer 미기록 → 데이터셋 무효 (0.5.1 확인)
 ```
 
 `add_frame`을 루프 안에서 매 스텝 부르는 대신 **에피소드 버퍼에 모았다가 keep 결정 후 일괄 기록**한다.
@@ -100,18 +103,21 @@ while 수집 계속:
 
 ### 3.2 데이터셋 feature 스키마
 
-`LeRobotDataset.create(features=...)`에 넣을 키 (관측 모드 `pixels_agent_pos` 기준):
+`LeRobotDataset.create(features=...)`에 넣을 키. **공개 `lerobot/pusht` `meta/info.json`(codebase_version
+v3.0, fps=10) + 런타임 env 출력으로 확정** (2026-06-16, M2). 아래 5키만 명시하면 `create`가
+bookkeeping 키(`episode_index, frame_index, timestamp, index, task_index`)를 자동 추가한다.
 
-| key | dtype / shape | 비고 |
+| key | dtype / shape / names | 비고 |
 |---|---|---|
-| `observation.image` | image, (384, 384, 3) uint8 | env `pixels` → mp4로 인코딩됨 |
-| `observation.state` | float32, (2,) | env `agent_pos` (밀대 위치, 0~512) |
-| `action` | float32, (2,) | 마우스 목표 위치 (0~512) |
-| `next.reward` | float32, (1,) | env reward (커버리지) — 선택, 성공판정/디버그용 |
-| `next.success` | bool, (1,) | 성공 플래그 — 선택 |
+| `observation.image` | **video**, (96, 96, 3) | env `obs["pixels"]` uint8 HWC. `use_videos=True`라 dtype=video(mp4) |
+| `observation.state` | float32, (2,), names `{motors:[motor_0,motor_1]}` | env `obs["agent_pos"]` — **float64 → float32 캐스팅 필요** |
+| `action` | float32, (2,), names `{motors:[motor_0,motor_1]}` | 마우스 목표 위치 (0~512) |
+| `next.reward` | float32, (1,) | env step reward(커버리지) — **float64 → float32 캐스팅**. shape (1,) 배열로 |
+| `next.done` | bool, (1,) | 에피소드 종료(terminated or truncated) |
+| `next.success` | bool, (1,) | `info["is_success"]` 성공 플래그 |
 
-> 정확한 키 네이밍·dtype은 공개 `lerobot/pusht`의 `meta/info.json` 스키마에 맞춘다 (소스 C와 호환되게).
-> M2 구현 첫 단계에서 `lerobot-info`/데이터셋 메타로 실제 키를 확인한 뒤 고정한다. (추측 금지 — CLAUDE.md 원칙)
+> 위 스키마는 공개 `lerobot/pusht`와 **정확히 일치**(키·dtype·shape·names) → 소스 C와 직접 비교(§4) 성립.
+> `keep_reason`은 이 프레임 스키마에 **넣지 않는다**(C와 달라짐) — 에피소드 단위 사이드카 JSON으로(§3.6).
 
 ### 3.3 마우스 직접 읽기 (teleop_agent 안 씀)
 
@@ -142,10 +148,15 @@ while 수집 계속:
   - 거의 성공(눈으로 타이트하게 정렬했으나 95% 못 넘긴 것)은 **사용자 판단으로 keep 허용** —
     단, 비율을 기록(메타/README)해 데이터 품질을 추적.
   - 명백히 실패/헤맨 것은 폐기.
-- **keep한 모든 에피소드는 메타에 `keep_reason` 태그를 저장한다 (`success` | `near_success`).**
+- **keep한 모든 에피소드는 `keep_reason` 태그를 저장한다 (`success` | `near_success`).**
   비율만 적지 말고 에피소드 단위 라벨로 남긴다 — 나중에 "성공만 vs 거의성공 포함" 학습 실험을
-  **데이터 재수집 없이 필터링만으로** 돌릴 수 있게 하기 위함. (LeRobotDataset 에피소드 메타 또는
-  별도 사이드카에 기록 — M2 착수 시 0.5.1이 지원하는 에피소드 메타 필드 확인 후 위치 확정.)
+  **데이터 재수집 없이 필터링만으로** 돌릴 수 있게 하기 위함.
+- **저장 위치 — 사이드카 JSON으로 확정 (M2, 2026-06-16).** LeRobot 0.5.1 소스 확인 결과 에피소드 메타
+  parquet 스키마는 **고정**(`episode_index, tasks, length, chunk/file idx, dataset_from/to_index,
+  video ts, stats`)이고 임의 per-episode 커스텀 필드를 넣는 공개 API가 없다. 또 프레임 컬럼으로 넣으면
+  공개 `lerobot/pusht` 스키마와 달라져 §4 A/C 비교가 깨진다. → 데이터셋 root에 **`keep_reasons.json`**:
+  `{episode_index: {"reason": "success"|"near_success", "note": str, "ts": iso8601}}`.
+  M4의 "성공만 vs 거의성공 포함" 필터는 이 JSON으로 `episode_index`를 골라 처리한다. §3.7 수집 메타도 통합.
 - 이 keep 정책 자체가 실험 변수 → M4에서 `keep_reason`으로 필터링해 "성공만 vs 거의성공 포함"
   데이터셋 성능 비교.
 
@@ -228,7 +239,9 @@ while 수집 계속:
 
 ## 7. 미해결 / M2 착수 시 확정할 것
 
-- feature 스키마 정확한 키/dtype — `lerobot/pusht` 메타에 맞춰 확정(§3.2). **추측 말고 확인.**
+- ~~feature 스키마 정확한 키/dtype — `lerobot/pusht` 메타에 맞춰 확정(§3.2).~~ **완료(M2, 2026-06-16):
+  공개 메타+런타임 env로 확정. image 96×96 video, state/action float32 (2,), next.reward/done/success 포함.
+  M0 노트의 384×384는 오기로 확인.** (§3.2 표 갱신 완료)
 - `--env.task` 의 정확한 PushT task 식별자(eval용) — M4 착수 시 `lerobot-eval --help`/env 등록으로 확인.
 - 검증손실 추적 방법(별도 val 분할 vs `eval_freq` 환경롤아웃) — M3 착수 시 0.5.1 train 옵션 확인.
 - keep 비율/데이터 양이 성공률에 주는 영향 — M4 실험에서 측정.
