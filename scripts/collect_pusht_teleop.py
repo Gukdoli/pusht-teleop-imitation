@@ -227,21 +227,30 @@ def main() -> None:
                 print("  discarded.")
                 continue
 
+            # Label must reflect the objective env signal: pressing S on an
+            # episode the env did NOT confirm (<95% coverage) is auto-downgraded
+            # to near_success, so the reason field never disagrees with env_success.
+            reason = verdict
+            if reason == KEEP_SUCCESS and not env_success:
+                reason = KEEP_NEAR
+                print(f"  note: env_success=False (cov {max_cov:.3f}) → relabeled "
+                      f"S→near_success")
+
             # keep: commit buffered frames, then save the episode
             for frame in frame_buf:
                 dataset.add_frame({**frame, "task": TASK})
             dataset.save_episode()
             ep_idx = dataset.meta.total_episodes - 1  # index just assigned
             keep_log[str(ep_idx)] = {
-                "reason": verdict,
-                "note": "",
+                "reason": reason,
+                "note": f"env_success={env_success}, max_coverage={max_cov:.4f}",
                 "env_success": env_success,
                 "max_coverage": round(max_cov, 4),
                 "ts": dt.datetime.now().isoformat(timespec="seconds"),
             }
             keep_path.write_text(json.dumps(keep_log, indent=2))  # persist each keep
             n_keep += 1
-            print(f"  kept as '{verdict}' → episode {ep_idx} (total kept={n_keep})")
+            print(f"  kept as '{reason}' → episode {ep_idx} (total kept={n_keep})")
     finally:
         dataset.finalize()  # mandatory — writes parquet footer (SPEC §3.1)
         env.close()
