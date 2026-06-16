@@ -1,0 +1,234 @@
+# SPEC — PushT 텔레옵 모방학습 (ACT)
+
+> 전체 설계 문서. M0(탐색) 완료 후 작성 (2026-06-16).
+> 태스크 방향은 **A안 = PushT + 마우스 텔레옵 직접 수집**으로 확정.
+> 환경/버전/CLI 등 확정 사실의 1차 출처는 @docs/M0_findings.md, 작업 원칙은 @CLAUDE.md.
+> 이 문서는 "무엇을/왜"를 고정한다. 코드는 각 마일스톤에서 작성한다.
+
+---
+
+## 1. 시스템 개요
+
+시뮬(PushT) 안에서 사람이 마우스로 시연을 수집하고, 그 데이터로 ACT 정책을 모방학습으로
+훈련한 뒤, 같은 시뮬에서 헤드리스로 자율 실행해 성공률을 측정하는 엔드투엔드 파이프라인.
+실물 하드웨어 없음(시뮬 전용).
+
+```
+┌────────────────────┐    ┌──────────────────┐    ┌─────────────────────┐
+│ (1) 데이터 수집      │    │ (2) 학습          │    │ (3) 평가             │
+│ 텔레옵 기록 루프     │ →  │ ACT (lerobot-    │ →  │ 헤드리스 롤아웃       │
+│ gym_pusht +        │    │ train)           │    │ (lerobot-eval)      │
+│ 마우스 → add_frame  │    │ GPU, 검증손실 추적 │    │ pc_success 측정      │
+└────────────────────┘    └──────────────────┘    └─────────────────────┘
+        │                          │                         │
+   LeRobotDataset           best checkpoint            eval_info.json
+   (parquet + mp4)          (val loss 최저)            + videos/*.mp4
+```
+
+**파이프라인 3단계 (M0에서 모두 헤드리스 실행 검증됨):**
+
+1. **데이터 수집** — `gym_pusht/PushT-v0` 위에서 마우스를 직접 읽어 액션을 만들고,
+   `LeRobotDataset.create` + `add_frame`으로 에피소드 단위 기록. (이 프로젝트가 직접 만드는 핵심 코드 — §3)
+2. **학습** — `lerobot-train --policy.type=act` 로 수집 데이터셋에서 ACT 훈련.
+   `--policy.push_to_hub=false` 필수. GPU(cuda) 사용. (§5 M3)
+3. **평가** — `MUJOCO_GL=egl lerobot-eval --policy.type=act --env.type=pusht` 로 자율 롤아웃,
+   `pc_success`(커버리지 기반 성공률) 측정. (§6)
+
+**전제 (M0 확정):** LeRobot 0.5.1 / PyTorch 2.10.0+cu128 / MuJoCo 3.8.1 / gym-pusht 0.1.6 /
+ffmpeg 7.1.1 고정 / `LD_LIBRARY_PATH=$CONDA_PREFIX/lib`. conda env `lerobot` (Python 3.12.13).
+
+---
+
+## 2. 태스크 / 환경 고정 — PushT
+
+| 항목 | 값 | 출처 |
+|---|---|---|
+| env.type | `pusht` | M0_findings §CLI |
+| gym id | `gym_pusht/PushT-v0` (factory가 `gym_pusht` 동적 import 후 `gym.make`) | M0 텔레옵 검증 |
+| 패키지 | `gym-pusht 0.1.6` + `pymunk 6.11.1` + `pygame 2.6.1` (`pip install 'lerobot[pusht]'`) | M0 텔레옵 검증 |
+| **액션 공간** | `Box(0, 512, (2,), float32)` = 밀대(agent) **목표 위치**. PD 제어로 추종(순간이동 아님) | M0 텔레옵 검증 |
+| **관측 모드** | `pixels_agent_pos` = `{pixels: 384×384 RGB, agent_pos: (2,)}` | M0 텔레옵 검증 |
+| 제어율 | **10 Hz** (fps=10) | M0 텔레옵 검증 |
+| 에피소드 길이 | **300 스텝 (~30초)** | M0 텔레옵 검증 |
+| **성공 기준** | **커버리지 기반** — T블록이 목표 영역 ~95% 덮음. 기준 타이트 | M0 텔레옵 검증 |
+| 평가 지표 | `pc_success`(성공률%), `avg_max_reward`, `avg_sum_reward` | M0 eval 스모크 |
+
+**고정 결정 (변경 금지 / 변경 시 SPEC 갱신):**
+
+- 관측은 `pixels_agent_pos`로 고정 — 픽셀(비전) + agent 위치를 같이 줌. ACT가 이미지 입력을 받고,
+  공개 `lerobot/pusht` 데이터셋과 호환되어 소스 C(베이스라인)와 같은 축에서 비교 가능.
+- 좌표계는 **0~512 화면 좌표**(액션/agent_pos), 이미지는 384×384 렌더. 둘은 다른 해상도임에 유의.
+- 성공 기준이 타이트하므로, 수집 시연도 **타이트하게 정렬한 것**만 모으고 M4 성공률도 이 기준 위에서 해석.
+
+---
+
+## 3. M2 데이터 수집 설계 (핵심 — 직접 만드는 코드)
+
+> M0에서 확정: **`lerobot-record`는 PushT를 못 돌린다.** 0.5.1 `RecordConfig`는 `robot: RobotConfig`
+> (하드웨어 로봇)를 필수로 받고 루프가 `robot.get_observation()/send_action()` 기반.
+> `env: EnvConfig` 필드 없음 (`lerobot/scripts/lerobot_record.py:213`). robots에 gym/pusht 래퍼 없음.
+> → **`LeRobotDataset.create` + 매 스텝 `add_frame` 으로 직접 기록하는 커스텀 루프를 만든다.**
+
+### 3.1 기록 루프 구조 (의사 흐름)
+
+```
+dataset = LeRobotDataset.create(repo_id, fps=10, features=<아래 스키마>)   # 1회
+env = gym.make("gym_pusht/PushT-v0", obs_type="pixels_agent_pos", ...)
+
+while 수집 계속:
+    obs, _ = env.reset()
+    프레임_버퍼 = []
+    for step in range(최대 300):
+        t0 = time.time()
+        mx, my = pygame.mouse.get_pos()          # 마우스 직접 읽기 (§3.3)
+        action = np.array([mx, my], float32)     # 화면좌표 그대로, y 뒤집기 없음
+        obs, reward, terminated, truncated, info = env.step(action)
+        프레임_버퍼.append({observation.*, action, ...})   # 메모리에 모음
+        10Hz_캡(t0)                               # §3.4
+        if terminated or truncated: break
+    # 에피소드 경계 처리 (§3.5)
+    if keep?(성공여부, 사용자판정):
+        for f in 프레임_버퍼: dataset.add_frame(f, task="Push the T block to the target")
+        dataset.save_episode()
+    else:
+        버퍼 폐기 (재시도)
+```
+
+`add_frame`을 루프 안에서 매 스텝 부르는 대신 **에피소드 버퍼에 모았다가 keep 결정 후 일괄 기록**한다.
+이유: 성공 에피소드만 keep하는 정책(§3.6)에서, 실패 에피소드를 데이터셋에 썼다 지우는 비용을 피함.
+(LeRobotDataset은 에피소드 중간 폐기가 깔끔하지 않음 — 버퍼 후 커밋이 안전.)
+
+### 3.2 데이터셋 feature 스키마
+
+`LeRobotDataset.create(features=...)`에 넣을 키 (관측 모드 `pixels_agent_pos` 기준):
+
+| key | dtype / shape | 비고 |
+|---|---|---|
+| `observation.image` | image, (384, 384, 3) uint8 | env `pixels` → mp4로 인코딩됨 |
+| `observation.state` | float32, (2,) | env `agent_pos` (밀대 위치, 0~512) |
+| `action` | float32, (2,) | 마우스 목표 위치 (0~512) |
+| `next.reward` | float32, (1,) | env reward (커버리지) — 선택, 성공판정/디버그용 |
+| `next.success` | bool, (1,) | 성공 플래그 — 선택 |
+
+> 정확한 키 네이밍·dtype은 공개 `lerobot/pusht`의 `meta/info.json` 스키마에 맞춘다 (소스 C와 호환되게).
+> M2 구현 첫 단계에서 `lerobot-info`/데이터셋 메타로 실제 키를 확인한 뒤 고정한다. (추측 금지 — CLAUDE.md 원칙)
+
+### 3.3 마우스 직접 읽기 (teleop_agent 안 씀)
+
+- gym-pusht 0.1.6 내장 `env.teleop_agent()`는 **`self.screen` 미정의 버그**(원조 diffusion_policy 잔재)로
+  그대로 못 씀. → 기록 루프에서 **`pygame.mouse.get_pos()`로 마우스를 직접 읽는다.**
+- **좌표 변환: 액션 = 마우스 화면좌표 `(mx, my)` 그대로.** 원조 `from_pygame`의 `512-my` y뒤집기를
+  적용하면 상하 반전됨 → **y 뒤집기 제거 확정** (M0에서 경험적으로 확인).
+
+### 3.4 10Hz 캡
+
+- 루프를 **10Hz로 묶는다**(스텝당 0.1초 목표, 남는 시간 sleep). 캡 없으면 ~100FPS로 돌아
+  에피소드가 ~3초에 끝나 사람이 조작 불가. 캡이 있어야 사람이 맞출 시간이 생기고 fps=10 기록과 일치.
+
+### 3.5 에피소드 경계 / 저장
+
+- **경계:** `terminated`(성공/실패 종료) 또는 `truncated`(300스텝 도달) 시 에피소드 종료.
+- **리셋:** 다음 에피소드는 `env.reset()` (T블록·목표 위치 랜덤). 키 입력(예: `R`/`Enter`)으로 사용자가
+  다음 에피소드 시작/현재 에피소드 폐기를 제어.
+- **저장:** keep 결정 시 버퍼를 `add_frame` → `save_episode()`. 전체 수집 끝나면 데이터셋 디렉터리에
+  parquet + mp4 + meta 확정.
+
+### 3.6 성공 에피소드만 keep 여부 (결정)
+
+- **기본: 성공(혹은 거의 성공) 에피소드만 keep.** 이유: PushT 성공 기준이 타이트하고, ACT는
+  시연 품질에 민감 — 실패/헤매는 궤적이 섞이면 정책이 나빠짐.
+- 단, **너무 빡빡하게 거르면 데이터가 안 모임** → 운영 규칙:
+  - 환경 `success` 플래그가 뜬 에피소드는 무조건 keep.
+  - 거의 성공(눈으로 타이트하게 정렬했으나 95% 못 넘긴 것)은 **사용자 판단으로 keep 허용** —
+    단, 비율을 기록(메타/README)해 데이터 품질을 추적.
+  - 명백히 실패/헤맨 것은 폐기.
+- **keep한 모든 에피소드는 메타에 `keep_reason` 태그를 저장한다 (`success` | `near_success`).**
+  비율만 적지 말고 에피소드 단위 라벨로 남긴다 — 나중에 "성공만 vs 거의성공 포함" 학습 실험을
+  **데이터 재수집 없이 필터링만으로** 돌릴 수 있게 하기 위함. (LeRobotDataset 에피소드 메타 또는
+  별도 사이드카에 기록 — M2 착수 시 0.5.1이 지원하는 에피소드 메타 필드 확인 후 위치 확정.)
+- 이 keep 정책 자체가 실험 변수 → M4에서 `keep_reason`으로 필터링해 "성공만 vs 거의성공 포함"
+  데이터셋 성능 비교.
+
+### 3.7 산출물
+
+- 데이터셋 repo_id(로컬): 예 `pusht_teleop_<날짜>`. 캐시 위치 `~/.cache/huggingface/lerobot/`
+  (또는 `HF_LEROBOT_HOME`). M5에서 HF Hub 공개.
+- 수집 메타: 에피소드 수, keep/폐기 비율, 수집 일시, 조작자 메모를 README/메타에 남긴다(재현성).
+
+---
+
+## 4. 하이브리드 데이터 전략 (실험 축)
+
+세 소스로 각각(혹은 조합) 학습한 ACT 정책의 **성공률을 비교**하는 것이 이 프로젝트의 핵심 실험 축.
+
+| 소스 | 정체 | 역할 | 헤드리스 가능 | 비고 |
+|---|---|---|---|---|
+| **A. 마우스 텔레옵** | §3 커스텀 기록 루프 | **메인** — 직접 수집한 휴먼 시연 | ✗ (화면+마우스 필요) | 이 프로젝트의 주력 산출물 |
+| **B. 스크립트 정책** | 2D 목표위치 생성기(휴리스틱) | **안전망** — 대량·재현 가능 시연 | ✓ | A가 막히거나 양이 부족하면 전환/보강 |
+| **C. 공개 `lerobot/pusht`** | 원조 휴먼 시연 데이터셋 | **베이스라인** — 파이프라인 sanity-check / 부트스트랩 | ✓ (다운로드) | ACT가 PushT에서 도는지 먼저 확인 |
+
+**실험 설계:**
+
+- **순서:** C로 파이프라인 sanity-check(ACT가 PushT에서 성공률 나오는지) → A로 메인 수집·학습 →
+  필요 시 B로 보강. 각 소스(및 조합)별로 같은 학습 설정에서 성공률을 측정해 표로 비교.
+- **비교 축 예:** C-only / A-only / A+C / (필요 시) B-only·A+B. 데이터 양 영향을 보려면
+  에피소드 수도 변수로 기록.
+- **공정성:** 세 소스 모두 동일 관측 모드(`pixels_agent_pos`)·동일 평가 프로토콜(§6)에서 비교.
+  관측/액션 스키마를 C에 맞춰 둔 것(§3.2)이 이 비교를 가능하게 함.
+
+---
+
+## 5. 마일스톤 (PushT 기준 구체화)
+
+> CLAUDE.md의 잠정 마일스톤을 PushT 실제 태스크에 맞게 구체화. 각 마일스톤은 그 범위만 구현.
+
+- [x] **M0 — 탐색 (완료 2026-06-16).** 스택 파악, 학습→평가 스모크 1바퀴, A안(PushT 텔레옵) 확정.
+      기록: @docs/M0_findings.md.
+
+- [x] **M1 — 태스크 확정 + 환경 고정 (완료 2026-06-16).** 본 SPEC 작성·확정. PushT env 파라미터(관측
+      모드, 액션 공간, 제어율, 성공 기준) 고정(§2). **SPEC 확정 = M1 완료.** 산출물: 이 문서. (코드 없음)
+
+- [ ] **M2 — 데이터 수집.** §3 텔레옵 기록 루프 구현(소스 A). feature 스키마를 `lerobot/pusht`에
+      맞춰 확정 → 마우스 직접읽기 + 10Hz 캡 + 에피소드 버퍼/keep + `save_episode`.
+      목표: 성공/거의성공 시연 **N개**(우선 ~50개 목표, C와 같은 규모) 수집. B(스크립트) 생성기는
+      A가 막힐 때만 착수. **완료 기준:** 데이터셋이 `lerobot-info`로 정상 로드 + dataset-viz로 확인.
+
+- [ ] **M3 — 학습 (ACT).** `lerobot-train --policy.type=act --policy.device=cuda
+      --policy.push_to_hub=false`. 소스 C로 먼저 sanity-check 후 A 데이터로 본 학습.
+      **검증손실 최저 체크포인트 선택**(마지막 != 최선) — `--eval_freq`/검증 분할로 추적, val loss 곡선 기록.
+      무거운 학습은 백그라운드+로그 파일(CLAUDE.md). OOM 시 batch_size부터 조정.
+
+- [ ] **M4 — 평가.** `MUJOCO_GL=egl lerobot-eval --policy.type=act --env.type=pusht
+      --env.task=<PushT task> --eval.n_episodes=<§6>`. **pc_success** 측정.
+      소스별(A/C/조합) 성공률 비교표 작성. **<60%면 chunk size부터 재튜닝**(CLAUDE.md). 영상은
+      사용자가 관찰해 전달(GUI 직접 확인 불가).
+
+- [ ] **M5 — 마감.** ACT vs Diffusion(`--policy.type=diffusion`) 비교, 하이브리드 소스 비교 결과 정리.
+      데이터셋 HF Hub 공개, 데모 GIF + README. (확장: 정책을 ROS2 노드로 래핑 — 이전 시맨틱 내비 연결.)
+
+---
+
+## 6. 평가 지표
+
+- **주지표: `pc_success`** — PushT 커버리지 기반 성공률(%). M0 eval에서 키 확인됨
+  (`eval_info.json`의 `avg_sum_reward, avg_max_reward, pc_success, n_episodes`).
+- **보조: `avg_max_reward`** — 에피소드 최대 커버리지(성공 못 해도 얼마나 근접했는지). 타이트한
+  성공 기준 때문에 성공률 0%여도 진전을 보려면 이 값을 같이 본다.
+- **n_episodes:** 신뢰 가능한 비교를 위해 **최소 50 에피소드**로 평가(스모크 2개는 M0 검증용일 뿐).
+- **평가 시드 고정 (핵심 실험 신뢰도):** 평가용 시드 집합을 미리 고정한다 — **시드 0~49**(n_episodes=50).
+  **모든 소스(A/B/C)·모든 체크포인트를 동일한 이 시드 집합에서 평가한다.** 같은 시드 = 같은 초기
+  배치(T블록·목표·밀대 위치). 이렇게 해야 소스 간 성공률 차이가 **데이터 품질 때문인지 운(초기조건)
+  때문인지** 가려진다. 시드를 바꾸면 비교가 무효 → 시드 집합은 변경 금지(변경 시 SPEC 갱신 + 전체 재평가).
+  (M4 착수 시 0.5.1 `lerobot-eval`이 고정 시드 집합을 받는 방식 확인 후 명령에 반영.)
+- **해석:** 성공 기준이 타이트하므로 절대 성공률보다 **소스 간/체크포인트 간 상대 비교**에 무게.
+  M4 목표선 60% 미달 시 재튜닝(chunk size 우선).
+- **재현성:** 매 평가의 체크포인트 경로·스텝·n_episodes·시드·pc_success를 표로 기록(CLAUDE.md 원칙).
+
+---
+
+## 7. 미해결 / M2 착수 시 확정할 것
+
+- feature 스키마 정확한 키/dtype — `lerobot/pusht` 메타에 맞춰 확정(§3.2). **추측 말고 확인.**
+- `--env.task` 의 정확한 PushT task 식별자(eval용) — M4 착수 시 `lerobot-eval --help`/env 등록으로 확인.
+- 검증손실 추적 방법(별도 val 분할 vs `eval_freq` 환경롤아웃) — M3 착수 시 0.5.1 train 옵션 확인.
+- keep 비율/데이터 양이 성공률에 주는 영향 — M4 실험에서 측정.
