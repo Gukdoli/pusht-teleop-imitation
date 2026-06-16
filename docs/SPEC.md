@@ -204,10 +204,14 @@ bookkeeping 키(`episode_index, frame_index, timestamp, index, task_index`)를 �
 - [x] **M1 — 태스크 확정 + 환경 고정 (완료 2026-06-16).** 본 SPEC 작성·확정. PushT env 파라미터(관측
       모드, 액션 공간, 제어율, 성공 기준) 고정(§2). **SPEC 확정 = M1 완료.** 산출물: 이 문서. (코드 없음)
 
-- [ ] **M2 — 데이터 수집.** §3 텔레옵 기록 루프 구현(소스 A). feature 스키마를 `lerobot/pusht`에
-      맞춰 확정 → 마우스 직접읽기 + 10Hz 캡 + 에피소드 버퍼/keep + `save_episode`.
-      목표: 성공/거의성공 시연 **N개**(우선 ~50개 목표, C와 같은 규모) 수집. B(스크립트) 생성기는
-      A가 막힐 때만 착수. **완료 기준:** 데이터셋이 `lerobot-info`로 정상 로드 + dataset-viz로 확인.
+- [x] **M2 — 데이터 수집 (완료 2026-06-16).** §3 텔레옵 기록 루프 구현(소스 A,
+      `scripts/collect_pusht_teleop.py`) → 마우스 직접읽기 + 10Hz 캡 + 에피소드 버퍼/keep + `save_episode`.
+      feature 스키마를 공개 `lerobot/pusht`와 동일하게 확정(§3.2). **결과: 50 에피소드 / 9872 프레임
+      (fps=10, ~16.5분), `success` 48 / `near_success` 2** (env 진실 기준 라벨, §3.6). B(스크립트)
+      생성기는 미착수(A로 충분).
+      **완료 기준 (검증 방법):** `lerobot-info`는 0.5.1에서 데이터셋 인스펙터가 아니라 라이브러리
+      env-info 도구임이 확인됨 → 실제 로드 검증은 **`LeRobotDataset(...)` 생성 + 프레임/mp4 디코드**(헤드리스,
+      통과)로, 궤적은 **`lerobot-dataset-viz` + 사용자 화면 확인**으로 수행(통과).
 
 - [ ] **M3 — 학습 (ACT).** `lerobot-train --policy.type=act --policy.device=cuda
       --policy.push_to_hub=false`. 소스 C로 먼저 sanity-check 후 A 데이터로 본 학습.
@@ -250,3 +254,5 @@ bookkeeping 키(`episode_index, frame_index, timestamp, index, task_index`)를 �
 - `--env.task` 의 정확한 PushT task 식별자(eval용) — M4 착수 시 `lerobot-eval --help`/env 등록으로 확인.
 - 검증손실 추적 방법(별도 val 분할 vs `eval_freq` 환경롤아웃) — M3 착수 시 0.5.1 train 옵션 확인.
 - keep 비율/데이터 양이 성공률에 주는 영향 — M4 실험에서 측정.
+- **M5 Hub 업로드 시 `keep_reasons.json` 사이드카 동반 방식 결정** — 데이터셋 root의 사이드카가
+  `push_to_hub`로 함께 올라가는지, 아니면 별도 업로드/리포 카드에 기록할지 M5 착수 시 확인.
