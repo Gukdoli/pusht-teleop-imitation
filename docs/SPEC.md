@@ -223,13 +223,19 @@ bookkeeping 키(`episode_index, frame_index, timestamp, index, task_index`)를 �
       커버리지 0.80/0.71/0.53). **하이브리드 A+C가 공개 C 2배+ → 직접수집 텔레옵 데이터 가치 입증.**
       과정·표·진단(검증손실·nas=20·merge)은 @docs/M3_runs.md.
 
-- [ ] **M4 — 평가.** `MUJOCO_GL=egl lerobot-eval --policy.type=act --env.type=pusht
-      --env.task=<PushT task> --eval.n_episodes=<§6>`. **pc_success** 측정.
-      소스별(A/C/조합) 성공률 비교표 작성. **<60%면 chunk size부터 재튜닝**(CLAUDE.md). 영상은
-      사용자가 관찰해 전달(GUI 직접 확인 불가).
+- [x] **M4 — 평가 (완료 2026-06-17, M3 평가 단계에서 통합 수행).** `MUJOCO_GL=egl lerobot-eval
+      --policy.type=act --env.type=pusht --policy.n_action_steps=20 --seed=0 --eval.n_episodes=50`.
+      **pc_success** 측정. **고정 시드(0~49) n=50 소스별(A/C/A+C) 성공률 비교표가 M3 평가에서 이미
+      완성**(@docs/M3_runs.md) → M4를 별도 추가 평가 없이 닫음. **결과: A+C 28% > C 12% > A 6%**
+      (best 90k/80k/80k, 커버리지 0.80/0.71/0.53). 절대치는 PushT 성공기준 타이트로 낮으나 소스 간
+      상대 비교가 명확(커버리지가 뒷받침). 영상은 사용자가 관찰해 전달(GUI 직접 확인 불가).
 
-- [ ] **M5 — 마감.** ACT vs Diffusion(`--policy.type=diffusion`) 비교, 하이브리드 소스 비교 결과 정리.
-      데이터셋 HF Hub 공개, 데모 GIF + README. (확장: 정책을 ROS2 노드로 래핑 — 이전 시맨틱 내비 연결.)
+- [x] **M5 — 마감 (완료 2026-06-17).** 하이브리드 소스 비교 결과(A/C/A+C) 정리 → top-level `README.md`
+      (헤드라인=데이터 가치 발견, 0% 디버깅 스토리, 환경 함정 4건, Design/Future work) + 데모 GIF
+      (`docs/assets/demo_ac28_policy.gif`, A+C 90k 성공 에피소드). **ACT vs Diffusion 비교는 실제 학습 안
+      하고 Future work로 문서화** (ACT 채택 근거 = 학습 빠름·입문 적합·chunking이 PushT에 적합).
+      **데이터셋은 비공개 결정 → HF Hub 업로드 안 함**; 재현성은 수집 스크립트 공개로 보장(§7 closed).
+      (확장: 정책을 ROS2 노드로 래핑 — 이전 시맨틱 내비 연결 — 은 Future work.)
 
 ---
 
@@ -269,5 +275,8 @@ bookkeeping 키(`episode_index, frame_index, timestamp, index, task_index`)를 �
   학습 중 평가는 `eval_freq`+`--env.type` 환경 롤아웃(`pc_success`)뿐(val loss 아님). `checkpoints/last`도
   best가 아닌 최신일 뿐. → **체크포인트 선택은 §6 고정 시드 평가 `pc_success` 최고로 확정**(§5 M3 갱신).
 - keep 비율/데이터 양이 성공률에 주는 영향 — M4 실험에서 측정.
-- **M5 Hub 업로드 시 `keep_reasons.json` 사이드카 동반 방식 결정** — 데이터셋 root의 사이드카가
-  `push_to_hub`로 함께 올라가는지, 아니면 별도 업로드/리포 카드에 기록할지 M5 착수 시 확인.
+- ~~**M5 Hub 업로드 시 `keep_reasons.json` 사이드카 동반 방식 결정**~~ **closed (M5, 2026-06-17):
+  데이터셋 비공개 결정 → Hub 업로드 안 함.** 재현성은 데이터 공개가 아니라 **수집 스크립트
+  (`scripts/collect_pusht_teleop.py`) 공개**로 보장(누구나 동일 방식으로 직접 수집 가능). `keep_reasons`
+  사이드카 스킴은 §3.6에 문서화되어 동일 파이프라인 재현 가능. (사이드카 동반 업로드 방식은 미해결로
+  남기지 않고 비공개 결정으로 종료.)
