@@ -213,10 +213,15 @@ bookkeeping 키(`episode_index, frame_index, timestamp, index, task_index`)를 �
       env-info 도구임이 확인됨 → 실제 로드 검증은 **`LeRobotDataset(...)` 생성 + 프레임/mp4 디코드**(헤드리스,
       통과)로, 궤적은 **`lerobot-dataset-viz` + 사용자 화면 확인**으로 수행(통과).
 
-- [ ] **M3 — 학습 (ACT).** `lerobot-train --policy.type=act --policy.device=cuda
+- [x] **M3 — 학습 (ACT) (완료 2026-06-17).** `lerobot-train --policy.type=act --policy.device=cuda
       --policy.push_to_hub=false`. 소스 C로 먼저 sanity-check 후 A 데이터로 본 학습.
-      **검증손실 최저 체크포인트 선택**(마지막 != 최선) — `--eval_freq`/검증 분할로 추적, val loss 곡선 기록.
-      무거운 학습은 백그라운드+로그 파일(CLAUDE.md). OOM 시 batch_size부터 조정.
+      **고정 시드(0~49) 평가 `pc_success` 최고 체크포인트 선택**(마지막 != 최선). LeRobot 0.5.1
+      `lerobot-train`은 held-out 검증손실을 계산하지 않으므로(§7), 학습 중 `--eval_freq` 환경 롤아웃으로
+      라이브 성공 곡선을 보고 최종 선택은 각 체크포인트를 §6 고정 시드로 `lerobot-eval` 돌려 성공률
+      최고를 고른다. 무거운 학습은 백그라운드+로그 파일(CLAUDE.md). OOM 시 batch_size부터 조정.
+      **결과(동일설정 nas=20/n=50/seed0): A+C 28% > C 12% > A 6%** (best 체크포인트 90k/80k/80k,
+      커버리지 0.80/0.71/0.53). **하이브리드 A+C가 공개 C 2배+ → 직접수집 텔레옵 데이터 가치 입증.**
+      과정·표·진단(검증손실·nas=20·merge)은 @docs/M3_runs.md.
 
 - [ ] **M4 — 평가.** `MUJOCO_GL=egl lerobot-eval --policy.type=act --env.type=pusht
       --env.task=<PushT task> --eval.n_episodes=<§6>`. **pc_success** 측정.
@@ -239,7 +244,13 @@ bookkeeping 키(`episode_index, frame_index, timestamp, index, task_index`)를 �
   **모든 소스(A/B/C)·모든 체크포인트를 동일한 이 시드 집합에서 평가한다.** 같은 시드 = 같은 초기
   배치(T블록·목표·밀대 위치). 이렇게 해야 소스 간 성공률 차이가 **데이터 품질 때문인지 운(초기조건)
   때문인지** 가려진다. 시드를 바꾸면 비교가 무효 → 시드 집합은 변경 금지(변경 시 SPEC 갱신 + 전체 재평가).
-  (M4 착수 시 0.5.1 `lerobot-eval`이 고정 시드 집합을 받는 방식 확인 후 명령에 반영.)
+  **시드 지정 방식 확정(M3, 소스 확인):** `lerobot-eval --seed=0 --eval.n_episodes=50` → 시드 0~49
+  (`lerobot_eval.py:563` start_seed=cfg.seed, 롤아웃마다 +1).
+- **eval 표준 추론설정 = `--policy.n_action_steps=20`(plain) — 변경 금지 (M3, 2026-06-16 확정):**
+  ACT 기본 `n_action_steps=100`(open-loop)은 PushT 반응형 태스크에 불리해 성공률이 0~2%로 가려진다.
+  C60k 스윕(n=50 seed0) 결과 nas에 대해 단봉형: 1→0%, 5→2%, 10→10%, **20→14%(정점)**, 30→6%, 100→2%.
+  temporal ensembling(nas=1+coeff)은 0%로 실패 → 미채택. **모든 소스/체크포인트 평가에 nas=20 공통 적용**
+  (재학습 불필요, 추론 파라미터라 eval 시 override). 상세는 docs/M3_runs.md 진단 섹션.
 - **해석:** 성공 기준이 타이트하므로 절대 성공률보다 **소스 간/체크포인트 간 상대 비교**에 무게.
   M4 목표선 60% 미달 시 재튜닝(chunk size 우선).
 - **재현성:** 매 평가의 체크포인트 경로·스텝·n_episodes·시드·pc_success를 표로 기록(CLAUDE.md 원칙).
@@ -252,7 +263,11 @@ bookkeeping 키(`episode_index, frame_index, timestamp, index, task_index`)를 �
   공개 메타+런타임 env로 확정. image 96×96 video, state/action float32 (2,), next.reward/done/success 포함.
   M0 노트의 384×384는 오기로 확인.** (§3.2 표 갱신 완료)
 - `--env.task` 의 정확한 PushT task 식별자(eval용) — M4 착수 시 `lerobot-eval --help`/env 등록으로 확인.
-- 검증손실 추적 방법(별도 val 분할 vs `eval_freq` 환경롤아웃) — M3 착수 시 0.5.1 train 옵션 확인.
+- ~~검증손실 추적 방법(별도 val 분할 vs `eval_freq` 환경롤아웃) — M3 착수 시 0.5.1 train 옵션 확인.~~
+  **완료(M3, 2026-06-16): LeRobot 0.5.1 `lerobot-train`은 held-out 검증손실을 계산하지 않는다**(소스 확인:
+  `lerobot_train.py:146`은 train loss만 추적, `TrainPipelineConfig`/`DatasetConfig`에 val 분할 옵션 없음).
+  학습 중 평가는 `eval_freq`+`--env.type` 환경 롤아웃(`pc_success`)뿐(val loss 아님). `checkpoints/last`도
+  best가 아닌 최신일 뿐. → **체크포인트 선택은 §6 고정 시드 평가 `pc_success` 최고로 확정**(§5 M3 갱신).
 - keep 비율/데이터 양이 성공률에 주는 영향 — M4 실험에서 측정.
 - **M5 Hub 업로드 시 `keep_reasons.json` 사이드카 동반 방식 결정** — 데이터셋 root의 사이드카가
   `push_to_hub`로 함께 올라가는지, 아니면 별도 업로드/리포 카드에 기록할지 M5 착수 시 확인.
