@@ -1,0 +1,6 @@
+# Training/eval artifacts (checkpoints, logs, eval_info, videos)
+outputs/
+
+# Python
+__pycache__/
+*.pyc
