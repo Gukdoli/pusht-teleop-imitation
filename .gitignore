@@ -1,6 +1,9 @@
 # Training/eval artifacts (checkpoints, logs, eval_info, videos)
 outputs/
 
+# AI agent instructions — kept local, not published (design docs in docs/ are public)
+CLAUDE.md
+
 # Python
 __pycache__/
 *.pyc
